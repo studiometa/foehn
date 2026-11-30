@@ -18,6 +18,11 @@ $GLOBALS['wp_stub_filters'] = [];
 function wp_stub_reset(): void
 {
     $GLOBALS['wp_stub_calls'] = [];
+    // A status a test set stays set for the rest of the PHP process, as the status of a
+    // request does: start each test from the status a request starts with.
+    if (!headers_sent()) {
+        http_response_code(200);
+    }
     // Registered filter callbacks run for real, so they have to be cleared: one left
     // behind would rewrite a value in a later, unrelated test.
     $GLOBALS['wp_stub_filters'] = [];
@@ -28,6 +33,7 @@ function wp_stub_reset(): void
     $GLOBALS['wp_stub_acf_field_types'] = [];
     $GLOBALS['wp_stub_acf_stores'] = [];
     $GLOBALS['wp_stub_options'] = [];
+    $GLOBALS['wp_stub_object_cache'] = [];
     $GLOBALS['wp_stub_transients'] = [];
     $GLOBALS['wp_stub_ext_object_cache'] = false;
     $GLOBALS['wp_stub_taxonomies'] = [];
@@ -43,6 +49,7 @@ function wp_stub_reset(): void
     $GLOBALS['wp_stub_post_meta'] = [];
     $GLOBALS['wp_stub_post_fields'] = [];
     $GLOBALS['wp_stub_terms'] = [];
+    $GLOBALS['wp_stub_terms_args'] = [];
     $GLOBALS['wp_stub_query_posts'] = [];
     $GLOBALS['wp_stub_block_supports'] = [];
     unset($GLOBALS['wp_stub_get_posts'], $GLOBALS['wp_stub_insert_post'], $GLOBALS['wp_stub_home_url']);
@@ -84,6 +91,7 @@ function wp_stub_reset(): void
     $GLOBALS['wp_stub_archive_links'] = [];
     $GLOBALS['wp_stub_author_slugs'] = [];
     $GLOBALS['wp_stub_object_taxonomies'] = [];
+    $GLOBALS['wp_stub_private_taxonomies'] = [];
     $GLOBALS['wp_stub_post_terms'] = [];
     $GLOBALS['wp_stub_post_ancestors'] = [];
     $GLOBALS['wp_stub_adjacent_posts'] = [];
@@ -102,6 +110,14 @@ function wp_stub_reset(): void
     $GLOBALS['rank_math_stub_settings'] = [];
     $GLOBALS['rank_math_stub_crumbs'] = null;
     $GLOBALS['rank_math_stub_loaded'] = null;
+
+    // Polylang, as tests/polylang-stubs.php answers for it: no language, so not active.
+    $GLOBALS['pll_stub_languages'] = [];
+    $GLOBALS['pll_stub_current'] = null;
+    $GLOBALS['pll_stub_post_translations'] = [];
+    $GLOBALS['pll_stub_term_translations'] = [];
+    $GLOBALS['pll_stub_untranslated_post_types'] = [];
+    $GLOBALS['pll_stub_untranslated_taxonomies'] = [];
     $GLOBALS['wp_stub_current_time'] = '2026-11-16 10:00:00';
 
     // The admin controls read all four. A referer left behind would make a redirect land
@@ -254,8 +270,10 @@ if (!class_exists('WP_Taxonomy')) {
     {
         public string $name;
 
-        public function __construct(string $name = '')
-        {
+        public function __construct(
+            string $name = '',
+            public bool $public = true,
+        ) {
             $this->name = $name;
         }
     }
@@ -285,6 +303,11 @@ if (!class_exists('WP_Post')) {
         public string $post_status = 'publish';
         public int $post_author = 1;
         public string $post_date = '2026-08-19 12:00:00';
+        public string $post_date_gmt = '';
+        public string $post_title = '';
+        public string $post_content = '';
+        public string $post_excerpt = '';
+        public string $post_password = '';
     }
 }
 
@@ -328,6 +351,9 @@ if (!class_exists('WP_Query')) {
         public array $query_vars = [];
         public array $posts = [];
         public int $post_count = 0;
+        public int $found_posts = 0;
+        public int $max_num_pages = 0;
+        public bool $is_search = false;
 
         /**
          * A secondary query, as `new WP_Query($vars)` builds in `Query\Facets`.
@@ -353,6 +379,11 @@ if (!class_exists('WP_Query')) {
         public function is_main_query(): bool
         {
             return $this->is_main;
+        }
+
+        public function is_search(): bool
+        {
+            return $this->is_search;
         }
 
         public function set_main_query(bool $is_main): void
@@ -548,6 +579,7 @@ if (!class_exists('WP_REST_Response')) {
 if (!function_exists('get_terms')) {
     function get_terms(array $args = []): array
     {
+        $GLOBALS['wp_stub_terms_args'] = $args;
         $taxonomy = $args['taxonomy'] ?? '';
 
         return $GLOBALS['wp_stub_terms'][$taxonomy] ?? [];
@@ -1850,6 +1882,33 @@ if (!function_exists('update_option')) {
     }
 }
 
+if (!function_exists('wp_cache_get')) {
+    function wp_cache_get(int|string $key, string $group = ''): mixed
+    {
+        return $GLOBALS['wp_stub_object_cache'][$group][$key] ?? false;
+    }
+}
+
+if (!function_exists('wp_cache_set')) {
+    function wp_cache_set(int|string $key, mixed $data, string $group = '', int $expire = 0): bool
+    {
+        wp_stub_record('wp_cache_set', compact('key', 'data', 'group'));
+        $GLOBALS['wp_stub_object_cache'][$group][$key] = $data;
+
+        return true;
+    }
+}
+
+if (!function_exists('wp_cache_delete')) {
+    function wp_cache_delete(int|string $key, string $group = ''): bool
+    {
+        wp_stub_record('wp_cache_delete', compact('key', 'group'));
+        unset($GLOBALS['wp_stub_object_cache'][$group][$key]);
+
+        return true;
+    }
+}
+
 if (!function_exists('delete_option')) {
     function delete_option(string $option): bool
     {
@@ -1982,9 +2041,35 @@ if (!function_exists('update_post_meta')) {
     {
         wp_stub_record('update_post_meta', compact('postId', 'key', 'value'));
 
-        $GLOBALS['wp_stub_post_meta'][$postId][$key] = $value;
+        // WordPress expects slashed data here: update_metadata() unslashes it.
+        $GLOBALS['wp_stub_post_meta'][$postId][$key] = wp_unslash($value);
 
         return true;
+    }
+}
+
+if (!function_exists('delete_post_meta')) {
+    function delete_post_meta(int $postId, string $key, mixed $value = ''): bool
+    {
+        wp_stub_record('delete_post_meta', compact('postId', 'key', 'value'));
+
+        unset($GLOBALS['wp_stub_post_meta'][$postId][$key]);
+
+        return true;
+    }
+}
+
+if (!function_exists('add_meta_box')) {
+    function add_meta_box(
+        string $id,
+        string $title,
+        callable $callback,
+        string|array|null $screen = null,
+        string $context = 'advanced',
+        string $priority = 'default',
+        ?array $callbackArgs = null,
+    ): void {
+        wp_stub_record('add_meta_box', compact('id', 'title', 'callback', 'screen', 'context', 'priority'));
     }
 }
 
@@ -2430,6 +2515,16 @@ if (!function_exists('get_permalink')) {
     }
 }
 
+if (!function_exists('get_post_status')) {
+    function get_post_status(mixed $post = null): string|false
+    {
+        $id = $post instanceof WP_Post ? $post->ID : (int) $post;
+        $stored = $GLOBALS['wp_stub_posts'][$id] ?? null;
+
+        return $stored instanceof WP_Post ? $stored->post_status : 'publish';
+    }
+}
+
 if (!function_exists('get_post_type_archive_link')) {
     function get_post_type_archive_link(string $postType): string|false
     {
@@ -2455,8 +2550,23 @@ if (!function_exists('get_object_taxonomies')) {
     function get_object_taxonomies(mixed $object, string $output = 'names'): array
     {
         $type = is_string($object) ? $object : $object->post_type ?? 'post';
+        $names = $GLOBALS['wp_stub_object_taxonomies'][$type] ?? [];
 
-        return $GLOBALS['wp_stub_object_taxonomies'][$type] ?? [];
+        if ($output !== 'objects') {
+            return $names;
+        }
+
+        // Public, unless a test names it in $GLOBALS['wp_stub_private_taxonomies'].
+        $objects = [];
+
+        foreach ($names as $name) {
+            $objects[$name] = new WP_Taxonomy(
+                $name,
+                !in_array($name, $GLOBALS['wp_stub_private_taxonomies'] ?? [], true),
+            );
+        }
+
+        return $objects;
     }
 }
 
@@ -2685,6 +2795,13 @@ if (!function_exists('wp_unslash')) {
     }
 }
 
+if (!function_exists('wp_slash')) {
+    function wp_slash(mixed $value): mixed
+    {
+        return is_string($value) ? addslashes($value) : $value;
+    }
+}
+
 if (!function_exists('wp_get_referer')) {
     function wp_get_referer(): string|false
     {
@@ -2758,7 +2875,13 @@ if (!class_exists('WP_Screen')) {
         public function __construct(
             public string $base = '',
             public string $action = '',
+            public bool $blockEditor = false,
         ) {}
+
+        public function is_block_editor(): bool
+        {
+            return $this->blockEditor;
+        }
     }
 }
 

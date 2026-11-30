@@ -10,6 +10,8 @@ use Studiometa\Foehn\Admin\AdminBar;
 use Studiometa\Foehn\Admin\CacheActions;
 use Studiometa\Foehn\Admin\Dashboard;
 use Studiometa\Foehn\Blocks\BlockEditorAssets;
+use Studiometa\Foehn\Blocks\BlockSchedule;
+use Studiometa\Foehn\Blocks\PrepublishChecks;
 use Studiometa\Foehn\Cache\TransientCache;
 use Studiometa\Foehn\Config\ConfigLoader;
 use Studiometa\Foehn\Config\DatabaseExportConfig;
@@ -48,6 +50,9 @@ use Studiometa\Foehn\PageCache\Invalidator;
 use Studiometa\Foehn\PageCache\PageStore;
 use Studiometa\Foehn\PageCache\Purger;
 use Studiometa\Foehn\PageCache\Recorder;
+use Studiometa\Foehn\PageCache\ScheduledPurge;
+use Studiometa\Foehn\PageCache\ScheduleRecorder;
+use Studiometa\Foehn\PageCache\ScheduleStore;
 use Studiometa\Foehn\PageCache\Store;
 use Studiometa\Foehn\PageCache\Warmer;
 use Studiometa\Foehn\Trace\RequestTrace;
@@ -337,7 +342,6 @@ final class Kernel
             BlockEditorAssets::class,
             fn() => new BlockEditorAssets($this->container->get(DiscoveryRunner::class), $this->foehnConfig),
         );
-
         // A singleton because it is one process's record: the collector the kernel starts
         // has to be the collector `wp foehn verify` reads back.
         $this->container->singleton(DiagnosticsCollector::class, static fn() => new DiagnosticsCollector());
@@ -450,6 +454,7 @@ final class Kernel
                 $this->container->get(PageCacheConfig::class),
                 $this->container->get(PageStore::class),
                 $this->container->get(Bypass::class),
+                new ScheduleRecorder($this->container->get(BlockSchedule::class), new ScheduleStore()),
             ),
         );
 
@@ -584,8 +589,8 @@ final class Kernel
         // Late phase: wp_loaded
         add_action('wp_loaded', $this->onWpLoaded(...), 1);
 
-        // Editor phase: ship the block editor registrar and the block definitions.
-        // Always on — block authoring must not be opt-in like the classes in src/Hooks/.
+        // Editor phase: ship the block editor registrar and the block definitions, and
+        // the accessibility checks of the pre-publish panel. Always on — block authoring must not be opt-in like the classes in src/Hooks/.
         add_action('enqueue_block_editor_assets', $this->onEnqueueBlockEditorAssets(...));
 
         // Not part of registerPageCache(), and not gated on it: the framework emits URLs
@@ -601,6 +606,13 @@ final class Kernel
         // Not opt-in either: production verification fails a site whose heartbeat is
         // missing, and this event is what writes it. See HeartbeatEvent.
         new HeartbeatEvent()->register();
+
+        // Not opt-in: block dates apply to every block, core blocks included. One instance,
+        // because the render filter collects the next date a scheduled block changes state
+        // and the page cache reads it on `shutdown`. See BlockSchedule.
+        $schedule = new BlockSchedule($this->foehnConfig);
+        $this->container->singleton(BlockSchedule::class, $schedule);
+        $schedule->register();
 
         // Not opt-in: a theme that has `assets/icons/` has asked for its icons. See ThemeIcons.
         $this->container->get(ThemeIcons::class)->register();
@@ -659,6 +671,9 @@ final class Kernel
         $purger = $this->container->get(Purger::class);
         $purger->register();
 
+        // A scheduled block changes a page with no edit to purge on. See ScheduledPurge.
+        new ScheduledPurge($this->container->get(Invalidator::class), new ScheduleStore())->register();
+
         // Rank Math redirects in PHP, which a stored page skips. See RedirectionPurger.
         if (RankMath::isModuleActive('redirections')) {
             new RedirectionPurger($this->container->get(Invalidator::class))->register();
@@ -702,14 +717,19 @@ final class Kernel
 
     /**
      * Handle enqueue_block_editor_assets hook.
-     * Ship the generic registrar and the discovered block definitions to the editor.
+     * Ship the generic registrar and the discovered block definitions to the editor,
+     * and the accessibility checks of the pre-publish panel.
      *
-     * BlockEditorAssets is resolved lazily: discoveries have not run at bootstrap time.
+     * BlockEditorAssets and PrepublishChecks are resolved lazily: discoveries have not run at bootstrap time.
      */
     public function onEnqueueBlockEditorAssets(): void
     {
         /** @var BlockEditorAssets $assets */
         $assets = $this->container->get(BlockEditorAssets::class);
         $assets->enqueue();
+
+        /** @var PrepublishChecks $checks */
+        $checks = $this->container->get(PrepublishChecks::class);
+        $checks->enqueue();
     }
 }
