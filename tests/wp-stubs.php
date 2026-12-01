@@ -18,6 +18,7 @@ $GLOBALS['wp_stub_filters'] = [];
 function wp_stub_reset(): void
 {
     $GLOBALS['wp_stub_calls'] = [];
+    $GLOBALS['wp_stub_failing_options'] = [];
     // A status a test set stays set for the rest of the PHP process, as the status of a
     // request does: start each test from the status a request starts with.
     if (!headers_sent()) {
@@ -118,6 +119,7 @@ function wp_stub_reset(): void
     $GLOBALS['pll_stub_term_translations'] = [];
     $GLOBALS['pll_stub_untranslated_post_types'] = [];
     $GLOBALS['pll_stub_untranslated_taxonomies'] = [];
+    $GLOBALS['pll_stub_switcher_urls'] = [];
     $GLOBALS['wp_stub_current_time'] = '2026-11-16 10:00:00';
 
     // The admin controls read all four. A referer left behind would make a redirect land
@@ -162,6 +164,10 @@ if (!defined('WP_CONTENT_DIR')) {
     // wp-content to the project root then lands in the test directory rather than in
     // the system temp directory itself.
     define('WP_CONTENT_DIR', sys_get_temp_dir() . '/foehn-tests/web/wp-content');
+}
+
+if (!defined('WP_LANG_DIR')) {
+    define('WP_LANG_DIR', WP_CONTENT_DIR . '/languages');
 }
 
 if (!defined('WP_CONTENT_URL')) {
@@ -1876,6 +1882,12 @@ if (!function_exists('update_option')) {
     function update_option(string $option, mixed $value, string|bool|null $autoload = null): bool
     {
         wp_stub_record('update_option', compact('option', 'value', 'autoload'));
+
+        // A failed database write: WordPress returns false and keeps the old value.
+        if (in_array($option, $GLOBALS['wp_stub_failing_options'] ?? [], true)) {
+            return false;
+        }
+
         $GLOBALS['wp_stub_options'][$option] = $value;
 
         return true;
@@ -2111,6 +2123,38 @@ if (!function_exists('get_locale')) {
     function get_locale(): string
     {
         return $GLOBALS['wp_stub_locale'] ?? 'en_US';
+    }
+}
+
+if (!function_exists('determine_locale')) {
+    function determine_locale(): string
+    {
+        return get_locale();
+    }
+}
+
+if (!function_exists('load_textdomain')) {
+    function load_textdomain(string $domain, string $mofile, ?string $locale = null): bool
+    {
+        wp_stub_record('load_textdomain', compact('domain', 'mofile', 'locale'));
+
+        return true;
+    }
+}
+
+if (!function_exists('load_theme_textdomain')) {
+    function load_theme_textdomain(string $domain, string|false $path = false): bool
+    {
+        wp_stub_record('load_theme_textdomain', compact('domain', 'path'));
+
+        return true;
+    }
+}
+
+if (!function_exists('number_format_i18n')) {
+    function number_format_i18n(float $number, int $decimals = 0): string
+    {
+        return number_format($number, $decimals);
     }
 }
 
