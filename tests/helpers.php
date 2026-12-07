@@ -519,6 +519,49 @@ function pageCacheRoot(): string
 }
 
 /**
+ * Run an operation and fail the test if it emits a PHP warning or notice.
+ *
+ * In production the error handler of the site turns such a warning into an exception
+ * that an error tracker reports.
+ *
+ * @template T
+ *
+ * @param Closure(): T $operation
+ *
+ * @return T
+ */
+function withoutWarnings(Closure $operation): mixed
+{
+    $warnings = [];
+
+    set_error_handler(static function (int $level, string $message) use (&$warnings): bool {
+        $warnings[] = $message;
+
+        return true;
+    });
+
+    try {
+        $result = $operation();
+    } finally {
+        restore_error_handler();
+    }
+
+    expect($warnings)->toBe([]);
+
+    return $result;
+}
+
+/**
+ * Make a directory read-only, or skip the test where that has no effect (as root).
+ */
+function makeReadOnlyOrSkip(string $directory): void
+{
+    if (!chmod($directory, 0o555) || is_writable($directory)) {
+        test()->markTestSkipped('The directory stays writable for this user.');
+    }
+}
+
+/**
  * A page cache store rooted at a temporary directory.
  */
 function pageCacheStore(string $root, int $ttl = 0): \Studiometa\Foehn\PageCache\Store
@@ -782,6 +825,53 @@ function removeErrorLogDirectory(string $directory): void
     if (is_dir($directory)) {
         rmdir($directory);
     }
+}
+
+/**
+ * An entry as BrowserEntries gives it.
+ *
+ * @param array<string, mixed> $fields
+ * @return array<string, mixed>
+ */
+function browserStoreEntry(array $fields = []): array
+{
+    return [
+        'level' => 'error',
+        'class' => 'TypeError',
+        'message' => 'x is undefined',
+        'file' => 'dist/assets/app-B1x_9aQz.js',
+        'line' => 1,
+        'stack' => ['dist/assets/app-B1x_9aQz.js:1:2345 render()'],
+        'fingerprint' => 'aaaa0001',
+        'url' => 'https://site.test/about/',
+        'count' => 1,
+        'build' => 'abc12345',
+        'browser' => 'Chrome 131',
+        ...$fields,
+    ];
+}
+
+/**
+ * A theme built by `@studiometa/foehn-vite-plugin`, with its source map. Built
+ * again with `vite build` from `assets/js/app.js` when the fixture changes.
+ */
+const SOURCE_MAP_THEME = __DIR__ . '/Fixtures/SourceMaps/theme';
+
+const SOURCE_MAP_FILE = 'dist/assets/assets/js/app-BNNWR8jF.js';
+
+/**
+ * The frame of the built file where `$code` starts, as the collector stores it.
+ */
+function builtFrame(string $code, string $function): string
+{
+    $built = (string) file_get_contents(SOURCE_MAP_THEME . '/' . SOURCE_MAP_FILE);
+
+    return sprintf('%s:1:%d %s()', SOURCE_MAP_FILE, (int) strpos($built, $code) + 1, $function);
+}
+
+function sourceMapBuild(): string
+{
+    return substr(hash('xxh128', (string) file_get_contents(SOURCE_MAP_THEME . '/dist/.vite/manifest.json')), 0, 8);
 }
 
 /**
