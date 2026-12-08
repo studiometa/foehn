@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Studiometa\Foehn;
 
 use Psr\Cache\CacheItemPoolInterface;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Studiometa\Foehn\Admin\AdminBar;
 use Studiometa\Foehn\Admin\CacheActions;
@@ -15,11 +16,18 @@ use Studiometa\Foehn\Blocks\PrepublishChecks;
 use Studiometa\Foehn\Cache\TransientCache;
 use Studiometa\Foehn\Config\ConfigLoader;
 use Studiometa\Foehn\Config\DatabaseExportConfig;
+use Studiometa\Foehn\Config\DiscoveryConfig;
+use Studiometa\Foehn\Config\ErrorsConfig;
 use Studiometa\Foehn\Config\FoehnConfig;
+use Studiometa\Foehn\Config\ImageConfig;
+use Studiometa\Foehn\Config\LoggerConfig;
 use Studiometa\Foehn\Config\PageCacheConfig;
 use Studiometa\Foehn\Config\PageCacheStorage;
+use Studiometa\Foehn\Config\PrepublishChecksConfig;
+use Studiometa\Foehn\Config\ProxyCacheConfig;
 use Studiometa\Foehn\Config\RestConfig;
 use Studiometa\Foehn\Config\TimberConfig;
+use Studiometa\Foehn\Config\TraceConfig;
 use Studiometa\Foehn\Console\ClassFileGenerator;
 use Studiometa\Foehn\Console\ProjectConventions;
 use Studiometa\Foehn\Console\WpCli;
@@ -37,6 +45,7 @@ use Studiometa\Foehn\Errors\BrowserErrorStore;
 use Studiometa\Foehn\Errors\EntryBuilder;
 use Studiometa\Foehn\Errors\ErrorLog;
 use Studiometa\Foehn\Errors\ErrorRecorder;
+use Studiometa\Foehn\Errors\Reporting;
 use Studiometa\Foehn\Errors\SourcePaths;
 use Studiometa\Foehn\Errors\WpCliLogger;
 use Studiometa\Foehn\Icons\ThemeIcons;
@@ -46,6 +55,7 @@ use Studiometa\Foehn\Integrations\RankMath\RankMath;
 use Studiometa\Foehn\Integrations\RankMath\RedirectionPurger;
 use Studiometa\Foehn\Jobs\ActionSchedulerJobDispatcher;
 use Studiometa\Foehn\Jobs\JobRegistry;
+use Studiometa\Foehn\Logging\ErrorLogLogger;
 use Studiometa\Foehn\PageCache\BucketStore;
 use Studiometa\Foehn\PageCache\Bypass;
 use Studiometa\Foehn\PageCache\CanonicalRedirect;
@@ -58,6 +68,8 @@ use Studiometa\Foehn\PageCache\ScheduleRecorder;
 use Studiometa\Foehn\PageCache\ScheduleStore;
 use Studiometa\Foehn\PageCache\Store;
 use Studiometa\Foehn\PageCache\Warmer;
+use Studiometa\Foehn\ProxyCache\DeletedMediaPurge;
+use Studiometa\Foehn\ProxyCache\UploadsProxyCache;
 use Studiometa\Foehn\Trace\RequestTrace;
 use Studiometa\Foehn\Trace\RequestTracer;
 use Studiometa\Foehn\Trace\TraceStore;
@@ -87,42 +99,36 @@ final class Kernel
      * discovery's items change: a cache written against the old shape is then
      * ignored instead of restored.
      */
-    private const DISCOVERY_CACHE_VERSION = 'foehn.discovery.v3';
+    private const DISCOVERY_CACHE_VERSION = 'foehn.discovery.v4';
 
     private static ?self $instance = null;
 
     private Container $container;
 
-    private FoehnConfig $foehnConfig;
-
     private bool $booted = false;
 
     /**
      * @param string $appPath Path to the app directory to scan for discovery
-     * @param array<string, mixed> $config Legacy configuration options (prefer foehn.config.php)
      */
     private function __construct(
         private readonly string $appPath,
-        private readonly array $config = [],
     ) {}
 
     /**
      * Boot the kernel.
      *
+     * The configuration comes from the `*.config.php` files of the discovery
+     * locations: see ConfigLoader.
+     *
      * @param string $appPath Path to the app directory to scan for discovery
-     * @param array<string, mixed> $config Configuration options (legacy, prefer foehn.config.php)
-     *   - discovery_cache: string|bool - Cache strategy ('full', 'partial', 'none', true, false)
-     *   - discovery_cache_path: string - Custom path for cache files
-     *   - hooks: list<class-string> - Opt-in hook classes to activate
-     *   - debug: bool - Enable debug mode for discovery
      */
-    public static function boot(string $appPath, array $config = []): self
+    public static function boot(string $appPath): self
     {
         if (self::$instance !== null) {
             return self::$instance;
         }
 
-        self::$instance = new self($appPath, $config);
+        self::$instance = new self($appPath);
         self::$instance->bootstrap();
 
         return self::$instance;
@@ -168,14 +174,6 @@ final class Kernel
     public function getAppPath(): string
     {
         return $this->appPath;
-    }
-
-    /**
-     * Get the Foehn configuration.
-     */
-    public function getFoehnConfig(): FoehnConfig
-    {
-        return $this->foehnConfig;
     }
 
     /**
@@ -256,6 +254,8 @@ final class Kernel
         // Register infrastructure services
         $this->registerInfrastructureServices();
 
+        $this->registerLogger();
+
         // Registered whether or not browser errors are recorded: `wp foehn errors
         // --browser` reads and clears the store on a site that has just turned them off.
         $this->container->singleton(BrowserErrorStore::class, static fn() => BrowserErrorStore::inContentDirectory());
@@ -268,24 +268,39 @@ final class Kernel
     }
 
     /**
-     * Resolve FoehnConfig and register default configs.
+     * Register the default configs, then the config files of the project.
      */
     private function registerConfigs(): void
     {
         // Defaults first, so that a project only writes the config files it cares
-        // about. Kernel::boot()'s array is one of those defaults: a foehn.config.php
-        // replaces it wholesale, which is why the array is the legacy way in.
+        // about. A config file replaces the default of its own class only.
+        $this->container->config(new FoehnConfig());
+        $this->container->config(new DiscoveryConfig());
+        $this->container->config(new ImageConfig());
+        $this->container->config(new LoggerConfig());
+        $this->container->config(new ErrorsConfig());
+        $this->container->config(new TraceConfig());
+        $this->container->config(new PrepublishChecksConfig());
         $this->container->config(new TimberConfig());
         $this->container->config(new RestConfig());
         $this->container->config(new PageCacheConfig());
         $this->container->config(new DatabaseExportConfig());
-        $this->container->config($this->config !== [] ? FoehnConfig::fromArray($this->config) : new FoehnConfig());
+        $this->container->config(new ProxyCacheConfig());
 
         new ConfigLoader($this->container)->load($this->container->get(DiscoveryLocations::class)->all());
+    }
 
-        /** @var FoehnConfig $foehnConfig */
-        $foehnConfig = $this->container->get(FoehnConfig::class);
-        $this->foehnConfig = $foehnConfig;
+    /**
+     * Bind the PSR-3 logger: the class of `LoggerConfig`, made by the container, or
+     * `ErrorLogLogger`. Føhn and a project ask the interface for the same one.
+     */
+    private function registerLogger(): void
+    {
+        $this->container->singleton(LoggerInterface::class, function (): LoggerInterface {
+            $logger = $this->container->get(LoggerConfig::class)->logger;
+
+            return $logger === null ? new ErrorLogLogger() : $this->container->get($logger);
+        });
     }
 
     /**
@@ -304,14 +319,14 @@ final class Kernel
             CacheItemPoolInterface::class,
             fn() => new PhpFilesAdapter(
                 namespace: self::DISCOVERY_CACHE_VERSION,
-                directory: $this->foehnConfig->getDiscoveryCachePath(),
+                directory: $this->container->get(DiscoveryConfig::class)->getCachePath(),
             ),
         );
 
         $this->container->singleton(
             DiscoveryCache::class,
             fn() => new DiscoveryCache(
-                $this->foehnConfig->discoveryCacheStrategy,
+                $this->container->get(DiscoveryConfig::class)->cacheStrategy,
                 $this->container->get(CacheItemPoolInterface::class),
             ),
         );
@@ -326,7 +341,7 @@ final class Kernel
         // interface so a template, a Twig function and the invalidation hooks all
         // receive the same one without naming a driver.
         $this->container->singleton(ImageTransformer::class, function (): ImageTransformer {
-            $pilote = $this->foehnConfig->imageTransformer;
+            $pilote = $this->container->get(ImageConfig::class)->transformer;
 
             if ($pilote === null || !is_a($pilote, ImageTransformer::class, true)) {
                 return new NullTransformer();
@@ -342,13 +357,16 @@ final class Kernel
                 $this->container->get(DiscoveryCache::class),
                 $this->container->get(CacheItemPoolInterface::class),
                 $this->container->get(DiscoveryLocations::class),
-                $this->foehnConfig,
+                $this->container->get(FoehnConfig::class),
             ),
         );
 
         $this->container->singleton(
             BlockEditorAssets::class,
-            fn() => new BlockEditorAssets($this->container->get(DiscoveryRunner::class), $this->foehnConfig),
+            fn() => new BlockEditorAssets(
+                $this->container->get(DiscoveryRunner::class),
+                $this->container->get(FoehnConfig::class),
+            ),
         );
         // A singleton because it is one process's record: the collector the kernel starts
         // has to be the collector `wp foehn verify` reads back.
@@ -501,19 +519,29 @@ final class Kernel
     /**
      * Start writing errors to the log `wp foehn errors` reads, when the config asks
      * for it: by default in the `local` and `development` environments only.
+     *
+     * Under WP-CLI, also put `WpCliLogger` in front of the WP-CLI logger when the
+     * recorder runs or a reporter exists: WP-CLI 3 catches the `Exception` of a command
+     * before PHP's exception handler, so in production a reporter gets it only there.
+     * Asking for the reporters runs discovery now and not at `after_setup_theme`: only
+     * under WP-CLI, and only when the recorder is off.
      */
     private function startErrorRecorder(): void
     {
-        if (!$this->foehnConfig->recordsErrors()) {
+        $records = $this->container->get(ErrorsConfig::class)->recordsErrors();
+
+        if ($records) {
+            $this->container->get(ErrorRecorder::class)->start();
+        }
+
+        if (!WpCli::isAvailable()) {
             return;
         }
 
-        $recorder = $this->container->get(ErrorRecorder::class);
-        $recorder->start();
+        $reporting = $this->container->get(Reporting::class);
 
-        // WP-CLI 3 catches the `Exception` of a command before PHP's exception handler.
-        if (WpCli::isAvailable()) {
-            WpCliLogger::install($recorder);
+        if ($records || $reporting->hasReporters()) {
+            WpCliLogger::install($reporting);
         }
     }
 
@@ -523,7 +551,7 @@ final class Kernel
      */
     private function startRequestTracer(): void
     {
-        if (!$this->foehnConfig->tracesRequests()) {
+        if (!$this->container->get(TraceConfig::class)->tracesRequests()) {
             return;
         }
 
@@ -624,7 +652,7 @@ final class Kernel
         // Not opt-in: block dates apply to every block, core blocks included. One instance,
         // because the render filter collects the next date a scheduled block changes state
         // and the page cache reads it on `shutdown`. See BlockSchedule.
-        $schedule = new BlockSchedule($this->foehnConfig);
+        $schedule = new BlockSchedule($this->container->get(FoehnConfig::class));
         $this->container->singleton(BlockSchedule::class, $schedule);
         $schedule->register();
 
@@ -635,12 +663,13 @@ final class Kernel
         // Not opt-in: a theme that has `assets/icons/` has asked for its icons. See ThemeIcons.
         $this->container->get(ThemeIcons::class)->register();
 
-        // The browser error collector, when FoehnConfig::recordsBrowserErrors() says so.
+        // The browser error collector, when ErrorsConfig::recordsBrowserErrors() says so.
         // Its endpoint is registered by discovery, on `rest_api_init`. See BrowserErrorScript.
         $this->container->get(BrowserErrorScript::class)->register();
 
         $this->registerAdminControls();
         $this->registerPageCache();
+        $this->registerProxyCachePurge();
     }
 
     /**
@@ -700,6 +729,25 @@ final class Kernel
         if (RankMath::isModuleActive('redirections')) {
             new RedirectionPurger($this->container->get(Invalidator::class))->register();
         }
+    }
+
+    /**
+     * Purge deleted media from the nginx proxy cache, when a config file gives its zone.
+     *
+     * Like the page cache: the config file is the switch, and there is nothing to add to
+     * `FoehnConfig::hooks`. The transforms are purged by `GlideTransformer::forget()`,
+     * which receives the same `UploadsProxyCache` from the container.
+     */
+    private function registerProxyCachePurge(): void
+    {
+        /** @var UploadsProxyCache $proxyCache */
+        $proxyCache = $this->container->get(UploadsProxyCache::class);
+
+        if (!$proxyCache->enabled()) {
+            return;
+        }
+
+        new DeletedMediaPurge($proxyCache)->register();
     }
 
     /**

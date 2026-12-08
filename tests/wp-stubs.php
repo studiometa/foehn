@@ -27,6 +27,7 @@ function wp_stub_reset(): void
     // Registered filter callbacks run for real, so they have to be cleared: one left
     // behind would rewrite a value in a later, unrelated test.
     $GLOBALS['wp_stub_filters'] = [];
+    $GLOBALS['wp_stub_current_action'] = '';
     $GLOBALS['wp_stub_logged_in'] = false;
     $GLOBALS['wp_stub_user_can'] = [];
     $GLOBALS['wp_stub_acf_fields'] = [];
@@ -249,9 +250,19 @@ if (!class_exists('WP_CLI')) {
             wp_stub_record('wp_cli_success', compact('message'));
         }
 
-        public static function error(string $message, bool $exit = true): void
+        /**
+         * As WP-CLI: a logger set with set_logger() prints the message. WP_CLI\Runner
+         * gives the exception it caught, which WP-CLI prints as `<class>: <message>`.
+         */
+        public static function error(string|Throwable $message, bool $exit = true): void
         {
-            wp_stub_record('wp_cli_error', compact('message', 'exit'));
+            // A new variable: the logger reads the exception from the arguments of this frame.
+            $text = $message instanceof Throwable
+                ? sprintf('%s: %s', $message::class, $message->getMessage())
+                : $message;
+
+            wp_stub_record('wp_cli_error', ['message' => $text, 'exit' => $exit]);
+            self::$logger?->error($text);
         }
 
         public static function warning(string $message): void
@@ -264,6 +275,11 @@ if (!class_exists('WP_CLI')) {
         public static function halt(int $status): void
         {
             wp_stub_record('wp_cli_halt', compact('status'));
+        }
+
+        public static function confirm(string $question): void
+        {
+            wp_stub_record('wp_cli_confirm', compact('question'));
         }
 
         public static function line(string $message = ''): void
@@ -698,6 +714,13 @@ if (!function_exists('add_action')) {
     function add_action(string $hook, callable $callback, int $priority = 10, int $acceptedArgs = 1): void
     {
         wp_stub_record('add_action', compact('hook', 'callback', 'priority', 'acceptedArgs'));
+    }
+}
+
+if (!function_exists('current_action')) {
+    function current_action(): string
+    {
+        return $GLOBALS['wp_stub_current_action'] ?? '';
     }
 }
 

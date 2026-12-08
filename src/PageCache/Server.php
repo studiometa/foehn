@@ -7,6 +7,7 @@ namespace Studiometa\Foehn\PageCache;
 use Studiometa\Foehn\Config\ConfigLoader;
 use Studiometa\Foehn\Config\PageCacheConfig;
 use Studiometa\Foehn\Config\PageCacheStorage;
+use Studiometa\Foehn\Helpers\Quietly;
 use Throwable;
 
 /**
@@ -47,6 +48,9 @@ final readonly class Server
             // A page cache is an optimisation, never a reason for a site not to come up.
             // Reported to the log while the site is in debug, and swallowed otherwise:
             // there is no visitor who benefits from seeing this.
+            //
+            // error_log() and not the logger or report(): this runs from the drop-in,
+            // before WordPress, the theme and the Føhn container load. Neither exists yet.
             if (defined('WP_DEBUG') && (bool) constant('WP_DEBUG')) {
                 error_log('Foehn page cache: ' . $throwable->getMessage());
             }
@@ -158,7 +162,7 @@ final readonly class Server
         // Opened before anything is sent, and read through the handle: a flush can delete
         // the file after the `is_file()` above, and an open handle still reads it. A file
         // that is gone already is a miss, not an empty page.
-        $handle = CacheDirectory::quietly(static fn(): mixed => fopen($file, 'rb'));
+        $handle = Quietly::run(static fn(): mixed => fopen($file, 'rb'));
 
         if (!is_resource($handle)) {
             DebugHeaders::send($config, DebugHeaders::STATE_MISS, BypassReason::NotCached);

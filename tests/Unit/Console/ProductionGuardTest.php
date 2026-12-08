@@ -40,6 +40,7 @@ use Studiometa\Foehn\Seeders\SeedCommand;
 use Studiometa\Foehn\Skills\AgentsMdCommand;
 use Studiometa\Foehn\Skills\SkillCommand;
 use Studiometa\Foehn\Trace\TraceCommand;
+use Studiometa\Foehn\Upgrade\UpgradeCommand;
 use Studiometa\Foehn\Verification\VerifyCommand;
 
 /**
@@ -47,7 +48,8 @@ use Studiometa\Foehn\Verification\VerifyCommand;
  *
  * A new command has to be added here, so whoever adds it decides whether production
  * stops it. The cache and discovery commands are deploy steps and stay unguarded;
- * db:export reads the database and writes only the dump it was asked for.
+ * db:export reads the database and writes only the dump it was asked for;
+ * salts:generate changes no key that is set without --force.
  *
  * @return array<class-string<CliCommandInterface>, bool>
  */
@@ -70,7 +72,7 @@ function foehnCommandsWrite(): array
         MakeSeederCommand::class => true,
         MakeShortcodeCommand::class => true,
         MakeTaxonomyCommand::class => true,
-        SaltsGenerateCommand::class => true,
+        SaltsGenerateCommand::class => false,
         AgentsMdCommand::class => true,
         DbExportCommand::class => false,
         DiscoveryClearCommand::class => false,
@@ -87,6 +89,7 @@ function foehnCommandsWrite(): array
         TraceCommand::class => false,
         InspectCommand::class => false,
         SkillCommand::class => false,
+        UpgradeCommand::class => false,
         VerifyCommand::class => false,
         MigrateStatusCommand::class => false,
     ];
