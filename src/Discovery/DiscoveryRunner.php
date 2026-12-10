@@ -49,13 +49,18 @@ final class DiscoveryRunner
 
     private bool $discovered = false;
 
+    private readonly DiscoveryFingerprint $fingerprint;
+
     public function __construct(
         private readonly Container $container,
         private readonly DiscoveryCache $cache,
         private readonly CacheItemPoolInterface $pool,
         private readonly DiscoveryLocations $locations,
         private readonly ?FoehnConfig $config = null,
-    ) {}
+        ?DiscoveryFingerprint $fingerprint = null,
+    ) {
+        $this->fingerprint = $fingerprint ?? new DiscoveryFingerprint($locations);
+    }
 
     /**
      * Run early discoveries (after_setup_theme).
@@ -125,10 +130,12 @@ final class DiscoveryRunner
     /**
      * Ensure all locations have been scanned and discoveries populated.
      *
-     * Discoveries end up sorted by class name. Scan order is filesystem order and a
-     * restored cache replays whatever order it was written in, so nothing about
-     * discovery is stable enough to register against; sorting makes a cold request
-     * and a warm one apply the same discoveries in the same sequence.
+     * Discoveries end up sorted by class name, and build() sorts the items of each
+     * location of each discovery by class name too. Scan order is filesystem order
+     * and a restored cache replays whatever order it was written in, so nothing
+     * about discovery is stable enough to register against; sorting makes a cold
+     * request and a warm one apply the same discoveries and items in the same
+     * sequence.
      */
     private function ensureDiscovered(): void
     {
@@ -160,21 +167,44 @@ final class DiscoveryRunner
     /**
      * The cache to build with, once a stale cache is out of the way.
      *
-     * A cache that names a class the project deleted cannot be applied: every
-     * discovery reflects its classes, and the missing one throws a
-     * ReflectionException before `wp foehn discovery:clear` has a chance to run.
-     * Such a cache is emptied, and discovery scans again and writes a new one. When
+     * Two kinds of cache are stale. A cache written for other code, which the
+     * fingerprint tells: a deploy that adds a class changes `composer.lock` or the
+     * release, and no entry of the old cache names the new class. And a cache that
+     * names a class the project deleted, which cannot be applied: every discovery
+     * reflects its classes, and the missing one throws a ReflectionException before
+     * `wp foehn discovery:clear` has a chance to run.
+     *
+     * A stale cache is emptied, and discovery scans again and writes a new one. When
      * the pool cannot be emptied, this request scans without the cache.
      */
     private function usableCache(): DiscoveryCache
     {
-        if (!$this->cache->enabled || !StaleDiscoveryCache::namesMissingClass($this->pool, $this->locations->all())) {
+        if (!$this->cache->enabled) {
             return $this->cache;
         }
 
-        $this->warn('[Foehn] The discovery cache names a class that does not exist. Discovery runs again.');
+        $locations = $this->locations->all();
 
-        return $this->pool->clear() ? $this->cache : $this->cache->withStrategy(DiscoveryCacheStrategy::NONE);
+        $reason = match (true) {
+            $this->fingerprint->isOutdated($this->pool, $locations)
+                => 'The discovery cache was written for other code: composer.lock, the release or the commit of the project changed.',
+            StaleDiscoveryCache::namesMissingClass($this->pool, $locations)
+                => 'The discovery cache names a class that does not exist.',
+            default => null,
+        };
+
+        if ($reason !== null) {
+            $this->warn(sprintf('[Foehn] %s Discovery runs again.', $reason));
+
+            if (!$this->pool->clear()) {
+                return $this->cache->withStrategy(DiscoveryCacheStrategy::NONE);
+            }
+        }
+
+        // The entries this request writes are for the code that runs now.
+        $this->fingerprint->save($this->pool);
+
+        return $this->cache;
     }
 
     /**
@@ -212,7 +242,14 @@ final class DiscoveryRunner
             $locations,
         );
 
+        $this->bindConfiguredHooks();
         $this->discoverOptInHooks($discoveries, $cache);
+
+        // Before the cache is written, so that the cache holds the same order that
+        // a scan gives.
+        foreach ($discoveries as $discovery) {
+            $discovery->setItems(DiscoveryItemOrder::byClassName($discovery->getItems()));
+        }
 
         // Which locations were scanned rather than restored. Answerable only now:
         // the discovery classes an entry has to hold are not known until the first
@@ -378,6 +415,10 @@ final class DiscoveryRunner
             $cache->store($location, $discoveries);
         }
 
+        // `discovery:generate --clear` empties the pool after this process booted, so
+        // the fingerprint that the boot stored is gone with the entries.
+        $this->fingerprint->save($this->pool);
+
         $counts = [];
 
         foreach ($discoveries as $discovery) {
@@ -391,6 +432,22 @@ final class DiscoveryRunner
         }
 
         return $counts;
+    }
+
+    /**
+     * Give the container the hook instances that FoehnConfig::hooks configures.
+     *
+     * A discovery item keeps the class name only, because the item goes into the
+     * cache through var_export(). HookDiscovery gets the object for that class from
+     * the container when it registers the hook, so the configured instance is the one
+     * it gets. This runs on each request, also when the cache is warm, so a change to
+     * the options needs no discovery:clear.
+     */
+    private function bindConfiguredHooks(): void
+    {
+        foreach ($this->config?->hookInstances() ?? [] as $hook) {
+            $this->container->singleton($hook::class, $hook);
+        }
     }
 
     /**
@@ -427,7 +484,7 @@ final class DiscoveryRunner
             static fn(Discovery $discovery): bool => $discovery instanceof DiscoveryProblems,
         );
 
-        foreach ($this->config->hooks as $hookClass) {
+        foreach ($this->config->hookClasses() as $hookClass) {
             if (!class_exists($hookClass)) {
                 $problems?->report(
                     $location,

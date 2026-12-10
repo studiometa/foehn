@@ -38,6 +38,7 @@ use Studiometa\Foehn\Contracts\ViewEngineInterface;
 use Studiometa\Foehn\Cron\Heartbeat;
 use Studiometa\Foehn\Cron\HeartbeatEvent;
 use Studiometa\Foehn\DebugLog\DebugLog;
+use Studiometa\Foehn\Discovery\DiscoveryFingerprint;
 use Studiometa\Foehn\Discovery\DiscoveryLocations;
 use Studiometa\Foehn\Discovery\DiscoveryRunner;
 use Studiometa\Foehn\Errors\BrowserErrorScript;
@@ -81,6 +82,7 @@ use Studiometa\Foehn\Views\Sections\SectionRenderer;
 use Studiometa\Foehn\Views\Sections\SectionRequest;
 use Studiometa\Foehn\Views\Sections\SectionResponse;
 use Studiometa\Foehn\Views\TimberViewEngine;
+use Studiometa\Foehn\Views\TwigCache;
 use Symfony\Component\Cache\Adapter\PhpFilesAdapter;
 use Tempest\Container\Container;
 use Tempest\Container\GenericContainer;
@@ -337,6 +339,12 @@ final class Kernel
             ),
         );
 
+        // One per process, so `discovery:status` shows the values the runner compared.
+        $this->container->singleton(
+            DiscoveryFingerprint::class,
+            fn() => new DiscoveryFingerprint($this->container->get(DiscoveryLocations::class)),
+        );
+
         $this->container->singleton(ClassFileGenerator::class, fn() => new ClassFileGenerator($this->appPath));
         $this->container->singleton(
             ProjectConventions::class,
@@ -364,6 +372,7 @@ final class Kernel
                 $this->container->get(CacheItemPoolInterface::class),
                 $this->container->get(DiscoveryLocations::class),
                 $this->container->get(FoehnConfig::class),
+                $this->container->get(DiscoveryFingerprint::class),
             ),
         );
 
@@ -614,6 +623,16 @@ final class Kernel
         // Set Timber templates directory from config
         $timberConfig = $this->container->get(TimberConfig::class);
         Timber::$dirname = $timberConfig->templatesDir;
+
+        // Priority 5, so that a project filter at the default priority can change the
+        // cache options again.
+        if ($timberConfig->cachesTwig()) {
+            add_filter(
+                'timber/twig/environment/options',
+                $this->container->get(TwigCache::class)->environmentOptions(...),
+                5,
+            );
+        }
 
         add_filter('timber/context', static function (array $context): array {
             $context['site'] = new \Timber\Site();
