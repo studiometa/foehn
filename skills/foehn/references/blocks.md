@@ -15,7 +15,9 @@ Docs: [Native blocks](https://studiometa.github.io/foehn-framework/guide/native-
 
 ## `#[AsBlock]` arguments
 
-`name` (required, `namespace/slug`), `title` (required), `category` (`'widgets'`), `icon` (dashicon name), `description`, `keywords`, `supports` (WordPress block supports, for example `['align' => ['wide', 'full']]`), `parent`, `ancestor`, `interactivity` (`false`), `interactivityNamespace` (defaults to `name`), `allowedBlocks`, `innerBlocksTemplate`, `innerBlocksTemplateLock`.
+`name` (required, `namespace/slug`), `title` (required), `category` (`'widgets'`), `icon` (dashicon name), `description`, `keywords`, `supports` (WordPress block supports, for example `['align' => ['wide', 'full']]`), `parent`, `ancestor`, `interactivity` (`false`), `interactivityNamespace` (defaults to `name`), `allowedBlocks`, `innerBlocksTemplate`, `innerBlocksTemplateLock`, `blockHooks` (`[]`).
+
+`blockHooks` makes WordPress insert the block next to or inside an anchor block, with no edit of the content: `blockHooks: ['theme/contact-sheet' => 'after']`. The positions are `'before'`, `'after'`, `'firstChild'` and `'lastChild'`. WordPress inserts the block in templates, template parts, patterns, navigation menus and post content, with the default values of its attributes.
 
 `BlockInterface`:
 
@@ -280,6 +282,14 @@ final readonly class ReadingTime implements BlockBindingInterface
 ```
 
 Return `null` to keep the block's own value.
+
+## Block styles and variations
+
+`#[AsBlockStyle(block: 'core/image', name: 'polaroid', label: 'Polaroid', inlineStyle: '...')]` registers a block style with `register_block_style()` on `init`. `block` takes one block name or a list. WordPress adds the class `is-style-<name>`. Optional: `isDefault`, `inlineStyle`, `styleHandle` (a handle that you register), `styleData` (theme.json format).
+
+`#[AsBlockVariation(block: 'core/group', name: 'card', title: 'Card', attributes: [...], innerBlocks: [...], isActive: ['className'])]` adds a variation through the `get_block_type_variations` filter. Optional: `description`, `icon`, `category`, `keywords`, `scope` (`inserter`, `block`, `transform`), `isDefault`. `isActive` takes attribute names only: a JavaScript function cannot be in a PHP attribute.
+
+Both attributes are repeatable, go on any class with no interface, and work for core blocks and theme blocks with no editor JavaScript. No `make:` command writes them. References: [#[AsBlockStyle]](https://studiometa.github.io/foehn-framework/api/as-block-style.md), [#[AsBlockVariation]](https://studiometa.github.io/foehn-framework/api/as-block-variation.md).
 
 ## Block categories
 

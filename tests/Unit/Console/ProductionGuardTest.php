@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 use Studiometa\Foehn\Attributes\AsCliCommand;
 use Studiometa\Foehn\Console\CliCommandInterface;
+use Studiometa\Foehn\Console\Commands\DeployCommand;
 use Studiometa\Foehn\Console\Commands\DiscoveryClearCommand;
 use Studiometa\Foehn\Console\Commands\DiscoveryGenerateCommand;
 use Studiometa\Foehn\Console\Commands\DiscoveryListCommand;
 use Studiometa\Foehn\Console\Commands\DiscoveryStatusCommand;
+use Studiometa\Foehn\Console\Commands\MakeAbilityCommand;
 use Studiometa\Foehn\Console\Commands\MakeBlockCommand;
 use Studiometa\Foehn\Console\Commands\MakeContextCommand;
 use Studiometa\Foehn\Console\Commands\MakeContextProviderCommand;
@@ -39,6 +41,7 @@ use Studiometa\Foehn\Migrations\MigrateStatusCommand;
 use Studiometa\Foehn\Seeders\SeedCommand;
 use Studiometa\Foehn\Skills\AgentsMdCommand;
 use Studiometa\Foehn\Skills\SkillCommand;
+use Studiometa\Foehn\Smoke\SmokeCommand;
 use Studiometa\Foehn\Trace\TraceCommand;
 use Studiometa\Foehn\Upgrade\UpgradeCommand;
 use Studiometa\Foehn\Verification\VerifyCommand;
@@ -49,7 +52,8 @@ use Studiometa\Foehn\Verification\VerifyCommand;
  * A new command has to be added here, so whoever adds it decides whether production
  * stops it. The cache and discovery commands are deploy steps and stay unguarded;
  * db:export reads the database and writes only the dump it was asked for;
- * salts:generate changes no key that is set without --force.
+ * salts:generate changes no key that is set without --force; deploy is the deploy,
+ * and runs migrate the way `migrate --force` does.
  *
  * @return array<class-string<CliCommandInterface>, bool>
  */
@@ -59,6 +63,7 @@ function foehnCommandsWrite(): array
         SeedCommand::class => true,
         MigrateCommand::class => true,
         MakeMigrationCommand::class => true,
+        MakeAbilityCommand::class => true,
         MakeBlockCommand::class => true,
         MakeContextCommand::class => true,
         MakeContextProviderCommand::class => true,
@@ -73,6 +78,7 @@ function foehnCommandsWrite(): array
         MakeShortcodeCommand::class => true,
         MakeTaxonomyCommand::class => true,
         SaltsGenerateCommand::class => false,
+        DeployCommand::class => false,
         AgentsMdCommand::class => true,
         DbExportCommand::class => false,
         DiscoveryClearCommand::class => false,
@@ -87,6 +93,7 @@ function foehnCommandsWrite(): array
         ErrorsCommand::class => false,
         LogCommand::class => false,
         TraceCommand::class => false,
+        SmokeCommand::class => false,
         InspectCommand::class => false,
         SkillCommand::class => false,
         UpgradeCommand::class => false,

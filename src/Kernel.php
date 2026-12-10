@@ -208,11 +208,17 @@ final class Kernel
         // Start recording diagnostics, before anything else Foehn does can raise one
         $this->startDiagnostics();
 
-        // Same reason: an error in Timber or in a lifecycle hook belongs in the error log
-        $this->startErrorRecorder();
+        // Before the recorder and the tracer: a signed request turns both on, and its
+        // errors carry its id from the start
+        $signed =
+            PHP_SAPI !== 'cli' && RequestTracer::beginSigned($this->container->get(RequestTrace::class), $_SERVER);
+
+        // Before the rest, for the same reason as diagnostics: an error in Timber or in
+        // a lifecycle hook belongs in the error log
+        $this->startErrorRecorder($signed);
 
         // Before discovery registers the controllers and blocks the trace reports
-        $this->startRequestTracer();
+        $this->startRequestTracer($signed);
 
         // Initialize Timber
         $this->initializeTimber();
@@ -374,7 +380,7 @@ final class Kernel
 
         // Registered whether or not errors are recorded: `wp foehn errors` reads and
         // clears the log on a site that has just turned recording off.
-        $this->container->singleton(ErrorLog::class, static fn() => ErrorLog::inContentDirectory());
+        $this->container->singleton(ErrorLog::class, static fn() => ErrorLog::outsideWebRoot());
 
         // The theme's own code is the directory that holds the app directory.
         $this->container->singleton(SourcePaths::class, fn() => new SourcePaths(dirname($this->appPath)));
@@ -436,7 +442,6 @@ final class Kernel
         // Registered whether or not the cache is on, because `wp foehn cache:clear`
         // and `cache:status` have to work on a site that has just turned it off.
         $this->container->singleton(PageStore::class, function (): PageStore {
-            /** @var PageCacheConfig $config */
             $config = $this->container->get(PageCacheConfig::class);
 
             return $config->storage === PageCacheStorage::Bucket
@@ -518,7 +523,8 @@ final class Kernel
 
     /**
      * Start writing errors to the log `wp foehn errors` reads, when the config asks
-     * for it: by default in the `local` and `development` environments only.
+     * for it or the request is signed: by default in the `local` and `development`
+     * environments only.
      *
      * Under WP-CLI, also put `WpCliLogger` in front of the WP-CLI logger when the
      * recorder runs or a reporter exists: WP-CLI 3 catches the `Exception` of a command
@@ -526,9 +532,9 @@ final class Kernel
      * Asking for the reporters runs discovery now and not at `after_setup_theme`: only
      * under WP-CLI, and only when the recorder is off.
      */
-    private function startErrorRecorder(): void
+    private function startErrorRecorder(bool $signed): void
     {
-        $records = $this->container->get(ErrorsConfig::class)->recordsErrors();
+        $records = $signed || $this->container->get(ErrorsConfig::class)->recordsErrors();
 
         if ($records) {
             $this->container->get(ErrorRecorder::class)->start();
@@ -546,12 +552,12 @@ final class Kernel
     }
 
     /**
-     * Trace front-end requests for `wp foehn trace`, when the config asks for it: by
-     * default in the `local` and `development` environments only.
+     * Trace front-end requests for `wp foehn trace`, when the config asks for it or the
+     * request is signed: by default in the `local` and `development` environments only.
      */
-    private function startRequestTracer(): void
+    private function startRequestTracer(bool $signed): void
     {
-        if (!$this->container->get(TraceConfig::class)->tracesRequests()) {
+        if (!$signed && !$this->container->get(TraceConfig::class)->tracesRequests()) {
             return;
         }
 
@@ -606,7 +612,6 @@ final class Kernel
         Timber::init();
 
         // Set Timber templates directory from config
-        /** @var TimberConfig $timberConfig */
         $timberConfig = $this->container->get(TimberConfig::class);
         Timber::$dirname = $timberConfig->templatesDir;
 
@@ -683,15 +688,12 @@ final class Kernel
      */
     private function registerAdminControls(): void
     {
-        /** @var CacheActions $actions */
         $actions = $this->container->get(CacheActions::class);
         $actions->register();
 
-        /** @var Dashboard $dashboard */
         $dashboard = $this->container->get(Dashboard::class);
         $dashboard->register();
 
-        /** @var AdminBar $adminBar */
         $adminBar = $this->container->get(AdminBar::class);
         $adminBar->register();
     }
@@ -707,18 +709,15 @@ final class Kernel
      */
     private function registerPageCache(): void
     {
-        /** @var PageCacheConfig $config */
         $config = $this->container->get(PageCacheConfig::class);
 
         if (!$config->enabled || !$config->allowsEnvironment()) {
             return;
         }
 
-        /** @var Recorder $recorder */
         $recorder = $this->container->get(Recorder::class);
         $recorder->register();
 
-        /** @var Purger $purger */
         $purger = $this->container->get(Purger::class);
         $purger->register();
 
@@ -740,7 +739,6 @@ final class Kernel
      */
     private function registerProxyCachePurge(): void
     {
-        /** @var UploadsProxyCache $proxyCache */
         $proxyCache = $this->container->get(UploadsProxyCache::class);
 
         if (!$proxyCache->enabled()) {
@@ -756,7 +754,6 @@ final class Kernel
      */
     public function onAfterSetupTheme(): void
     {
-        /** @var DiscoveryRunner $runner */
         $runner = $this->container->get(DiscoveryRunner::class);
         $runner->runEarlyDiscoveries();
     }
@@ -767,7 +764,6 @@ final class Kernel
      */
     public function onInit(): void
     {
-        /** @var DiscoveryRunner $runner */
         $runner = $this->container->get(DiscoveryRunner::class);
         $runner->runMainDiscoveries();
 
@@ -780,7 +776,6 @@ final class Kernel
      */
     public function onWpLoaded(): void
     {
-        /** @var DiscoveryRunner $runner */
         $runner = $this->container->get(DiscoveryRunner::class);
         $runner->runLateDiscoveries();
     }
@@ -794,11 +789,9 @@ final class Kernel
      */
     public function onEnqueueBlockEditorAssets(): void
     {
-        /** @var BlockEditorAssets $assets */
         $assets = $this->container->get(BlockEditorAssets::class);
         $assets->enqueue();
 
-        /** @var PrepublishChecks $checks */
         $checks = $this->container->get(PrepublishChecks::class);
         $checks->enqueue();
     }
