@@ -54,6 +54,7 @@ function wp_stub_reset(): void
     $GLOBALS['wp_stub_terms_args'] = [];
     $GLOBALS['wp_stub_query_posts'] = [];
     $GLOBALS['wp_stub_block_supports'] = [];
+    $GLOBALS['wp_stub_block_types'] = [];
     unset($GLOBALS['wp_stub_get_posts'], $GLOBALS['wp_stub_insert_post'], $GLOBALS['wp_stub_home_url']);
     if (!function_exists('wp_get_additional_image_sizes')) {
         /**
@@ -121,6 +122,14 @@ function wp_stub_reset(): void
     $GLOBALS['pll_stub_untranslated_post_types'] = [];
     $GLOBALS['pll_stub_untranslated_taxonomies'] = [];
     $GLOBALS['pll_stub_switcher_urls'] = [];
+    $GLOBALS['wpml_stub_languages'] = [];
+    $GLOBALS['wpml_stub_current'] = null;
+    $GLOBALS['wpml_stub_post_translations'] = [];
+    $GLOBALS['wpml_stub_term_translations'] = [];
+    $GLOBALS['wpml_stub_term_taxonomy_ids'] = [];
+    $GLOBALS['wpml_stub_untranslated_post_types'] = [];
+    $GLOBALS['wpml_stub_untranslated_taxonomies'] = [];
+    $GLOBALS['wpml_stub_switcher_urls'] = [];
     $GLOBALS['wp_stub_current_time'] = '2026-11-16 10:00:00';
 
     // The admin controls read all four. A referer left behind would make a redirect land
@@ -386,10 +395,55 @@ if (!class_exists('WP_Block')) {
     }
 }
 
+if (!class_exists('WP_Block_Editor_Context')) {
+    class WP_Block_Editor_Context
+    {
+        public string $name = 'core/edit-post';
+        public ?WP_Post $post = null;
+
+        /**
+         * @param array{name?: string, post?: WP_Post} $settings
+         */
+        public function __construct(array $settings = [])
+        {
+            $this->name = $settings['name'] ?? $this->name;
+            $this->post = $settings['post'] ?? null;
+        }
+    }
+}
+
+if (!class_exists('WP_Block_Type_Registry')) {
+    /**
+     * The registered blocks are the names in `$GLOBALS['wp_stub_block_types']`.
+     */
+    class WP_Block_Type_Registry
+    {
+        public static function get_instance(): self
+        {
+            return new self();
+        }
+
+        /**
+         * @return array<string, object>
+         */
+        public function get_all_registered(): array
+        {
+            $types = [];
+
+            foreach ($GLOBALS['wp_stub_block_types'] ?? [] as $name) {
+                $types[$name] = (object) ['name' => $name];
+            }
+
+            return $types;
+        }
+    }
+}
+
 if (!class_exists('WP_Term')) {
     class WP_Term
     {
         public int $term_id = 0;
+        public int $term_taxonomy_id = 0;
         public string $slug = '';
         public string $taxonomy = '';
         public string $name = '';
@@ -460,6 +514,13 @@ if (!class_exists('WP_Query')) {
         {
             return $this->query_vars;
         }
+    }
+}
+
+if (!class_exists('WP_Rewrite')) {
+    class WP_Rewrite
+    {
+        public string $pagination_base = 'page';
     }
 }
 
@@ -766,6 +827,17 @@ if (!function_exists('add_filter')) {
 
         $GLOBALS['wp_stub_filters'][$hook][$priority][] = $callback;
         ksort($GLOBALS['wp_stub_filters'][$hook]);
+    }
+}
+
+if (!function_exists('has_filter')) {
+    /**
+     * Whether a callback is registered for the hook, from the callbacks add_filter() keeps.
+     * The priority of a callback is not looked up: true stands for any callback.
+     */
+    function has_filter(string $hook, callable|string|false $callback = false): bool
+    {
+        return ($GLOBALS['wp_stub_filters'][$hook] ?? []) !== [];
     }
 }
 
