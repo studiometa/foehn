@@ -127,6 +127,113 @@ final readonly class Polylang implements Multilingual, MultilingualWriter
         pll_save_post_translations($codeToId);
     }
 
+    public function copyPost(WP_Post $from, WP_Post $to, string $code): void
+    {
+        /** @var object{sync?: object{taxonomies: object, post_metas: object}, options?: \ArrayAccess<string, mixed>|array<string, mixed>}|null $polylang */
+        $polylang = function_exists('PLL') ? PLL() : null;
+        $sync = $polylang->sync ?? null;
+
+        // Polylang loads its synchronization only when it has languages. It copies the terms and the post format,
+        // then the page template, the featured image and the meta, as when a person adds a translation.
+        if (!is_object($sync)) {
+            return;
+        }
+
+        // @mago-expect analysis:ambiguous-object-method-access
+        $sync->taxonomies->copy($from->ID, $to->ID, $code);
+        // @mago-expect analysis:ambiguous-object-method-access
+        $sync->post_metas->copy($from->ID, $to->ID, $code);
+
+        $options = $polylang->options['sync'] ?? [];
+
+        // The date is copied only when the synchronization of the date is on.
+        if (is_array($options) && in_array('post_date', $options, true)) {
+            // @mago-expect analysis:possibly-invalid-argument
+            wp_update_post([
+                'ID' => $to->ID,
+                'post_date' => $from->post_date,
+                'post_date_gmt' => $from->post_date_gmt,
+                'edit_date' => true,
+            ]);
+        }
+    }
+
+    public function copyMissingTerms(WP_Post $from, WP_Post $to, string $code): bool
+    {
+        $assigned = false;
+
+        foreach (get_post_taxonomies($from->ID) as $taxonomy) {
+            if (!pll_is_translated_taxonomy($taxonomy)) {
+                continue;
+            }
+
+            $has = wp_get_object_terms($to->ID, $taxonomy, ['fields' => 'ids']);
+
+            if (!is_array($has) || $has !== []) {
+                continue;
+            }
+
+            $ids = [];
+
+            $terms = get_the_terms($from->ID, $taxonomy);
+
+            foreach (is_array($terms) ? $terms : [] as $term) {
+                $translation = pll_get_term($term->term_id, $code);
+
+                if (is_int($translation) && $translation > 0) {
+                    $ids[] = $translation;
+                }
+            }
+
+            if ($ids === []) {
+                continue;
+            }
+
+            wp_set_object_terms($to->ID, $ids, $taxonomy);
+            $assigned = true;
+        }
+
+        return $assigned;
+    }
+
+    public function insertTerm(string $name, string $taxonomy, string $code, array $args = []): int|\WP_Error
+    {
+        $term = pll_insert_term($name, $taxonomy, $code, $args);
+
+        return is_array($term) ? (int) $term['term_id'] : $term;
+    }
+
+    public function copyTerm(WP_Term $from, WP_Term $to, string $code): void
+    {
+        /** @var object{sync?: object{term_metas: object}}|null $polylang */
+        $polylang = function_exists('PLL') ? PLL() : null;
+        $sync = $polylang->sync ?? null;
+
+        // Polylang copies the term meta that its filter `pll_copy_term_metas` lists. It does it itself in Polylang Pro
+        // only, so Føhn asks the same object.
+        if (!is_object($sync)) {
+            return;
+        }
+
+        // @mago-expect analysis:ambiguous-object-method-access
+        $sync->term_metas->copy($from->term_id, $to->term_id, $code);
+    }
+
+    public function menu(string $location, string $code): int
+    {
+        return new Menus($this->defaultLanguage())->menu($location, $code);
+    }
+
+    public function setMenu(string $location, string $code, int $menuId): bool
+    {
+        return new Menus($this->defaultLanguage())->setMenu($location, $code, $menuId);
+    }
+
+    public function urlIn(string $url, string $code): string
+    {
+        return new Menus($this->defaultLanguage())->urlIn($url, $code);
+    }
+
     public function url(string $language): string
     {
         return pll_home_url($language);

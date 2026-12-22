@@ -27,6 +27,7 @@ function wp_stub_reset(): void
     // Registered filter callbacks run for real, so they have to be cleared: one left
     // behind would rewrite a value in a later, unrelated test.
     $GLOBALS['wp_stub_filters'] = [];
+    $GLOBALS['wp_stub_taken_slugs'] = [];
     $GLOBALS['wp_stub_current_action'] = '';
     $GLOBALS['wp_stub_logged_in'] = false;
     $GLOBALS['wp_stub_user_can'] = [];
@@ -374,6 +375,8 @@ if (!class_exists('WP_Post')) {
         public string $post_password = '';
         public int $post_parent = 0;
         public int $menu_order = 0;
+        public string $comment_status = 'open';
+        public string $ping_status = 'open';
     }
 }
 
@@ -449,6 +452,8 @@ if (!class_exists('WP_Term')) {
         public string $slug = '';
         public string $taxonomy = '';
         public string $name = '';
+        public string $description = '';
+        public int $parent = 0;
         public int $count = 0;
     }
 }
@@ -914,10 +919,17 @@ if (!function_exists('get_post_types')) {
     /**
      * Core's public post types, and the ones a test adds to
      * $GLOBALS['wp_stub_public_post_types'], keyed by name as WordPress gives them.
+     *
+     * A call without `public` also gives the types that are not public: the ones a test adds to
+     * $GLOBALS['wp_stub_private_post_types'], and the internal `revision` and `nav_menu_item`.
      */
     function get_post_types(array|string $args = [], string $output = 'names', string $operator = 'and'): array
     {
         $types = ['post', 'page', 'attachment', ...($GLOBALS['wp_stub_public_post_types'] ?? [])];
+
+        if (!is_array($args) || ($args['public'] ?? null) !== true && !array_key_exists('show_ui', $args)) {
+            $types = [...$types, 'revision', 'nav_menu_item', ...($GLOBALS['wp_stub_private_post_types'] ?? [])];
+        }
 
         return array_combine($types, $types);
     }
@@ -991,6 +1003,18 @@ if (!function_exists('has_nav_menu')) {
         wp_stub_record('has_nav_menu', compact('location'));
 
         return $GLOBALS['wp_stub_nav_menus'][$location] ?? false;
+    }
+}
+
+if (!function_exists('get_nav_menu_locations')) {
+    /**
+     * The menu of each location, from `$GLOBALS['wp_stub_nav_menu_locations']`.
+     *
+     * @return array<string, int>
+     */
+    function get_nav_menu_locations(): array
+    {
+        return $GLOBALS['wp_stub_nav_menu_locations'] ?? [];
     }
 }
 
@@ -1128,7 +1152,19 @@ if (!function_exists('acf_get_store')) {
 if (!function_exists('sanitize_title')) {
     function sanitize_title(string $title): string
     {
-        return strtolower(preg_replace('/[^a-zA-Z0-9]+/', '-', $title) ?? $title);
+        return trim(strtolower(preg_replace('/[^a-zA-Z0-9]+/', '-', $title) ?? $title), '-');
+    }
+}
+
+if (!function_exists('wp_unique_post_slug')) {
+    /**
+     * Adds "-2" to a slug that a test lists in `$GLOBALS['wp_stub_taken_slugs']`.
+     */
+    function wp_unique_post_slug(string $slug, int $post_id, string $post_status, string $post_type, int $post_parent): string
+    {
+        wp_stub_record('wp_unique_post_slug', compact('slug', 'post_id', 'post_status', 'post_type', 'post_parent'));
+
+        return in_array($slug, $GLOBALS['wp_stub_taken_slugs'] ?? [], true) ? $slug . '-2' : $slug;
     }
 }
 
@@ -2093,6 +2129,9 @@ if (!function_exists('update_option')) {
     function update_option(string $option, mixed $value, string|bool|null $autoload = null): bool
     {
         wp_stub_record('update_option', compact('option', 'value', 'autoload'));
+
+        // As WordPress: update_option() runs sanitize_option(), so the sanitiser of register_setting() applies.
+        $value = apply_filters("sanitize_option_{$option}", $value, $option, $value);
 
         // A failed database write: WordPress returns false and keeps the old value.
         if (in_array($option, $GLOBALS['wp_stub_failing_options'] ?? [], true)) {
